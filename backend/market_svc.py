@@ -4,10 +4,12 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from auth import AuthHeader, require_trader_or_dispatcher, require_user
+from auth import AuthHeader, require_trader_or_dispatcher, require_user, session_id_of
 from db import connect, now_iso, write_audit
 
 router = APIRouter(tags=["market"])
+
+RUN_MUTEX_KEY = "出清跑次互斥"
 
 
 class BidSegmentIn(BaseModel):
@@ -120,6 +122,7 @@ def submit_bid(body: BidSegmentIn, authorization: AuthHeader):
 @router.get("/api/market/dashboard/{period_id}")
 def period_dashboard(period_id: int, authorization: AuthHeader):
     require_user(authorization)
+    ses = session_id_of(authorization)
     with connect() as conn:
         per = conn.execute(
             """SELECT dp.*, md.trade_date
@@ -146,10 +149,53 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
                WHERE period_id=? AND entry_kind='formal'""",
             (period_id,),
         ).fetchone()["s"]
+
+        # 出清跑次互斥：按本会话给出真实持锁与跑次结果，不拿全局最新快照冒充成功。
+        run_lock = conn.execute(
+            "SELECT lock_key,holder,holder_session,acquired_at FROM row_locks WHERE lock_key=?",
+            (RUN_MUTEX_KEY,),
+        ).fetchone()
+        last_attempt = conn.execute(
+            """SELECT status,run_id,lock_acquired_at,created_at FROM clearing_run_lock_traces
+               WHERE period_id=? AND attempt_session=?
+               ORDER BY id DESC LIMIT 1""",
+            (period_id, ses),
+        ).fetchone()
+        granted_run = conn.execute(
+            """SELECT id,lock_holder_session FROM clearing_runs
+               WHERE period_id=? AND run_mode='formal' AND lock_holder_session=?
+               ORDER BY id DESC LIMIT 1""",
+            (period_id, ses),
+        ).fetchone()
+
+    run_mutex = {
+        "lock_key": RUN_MUTEX_KEY,
+        "holder": run_lock["holder"] if run_lock else None,
+        "holder_session": run_lock["holder_session"] if run_lock else None,
+        "held_by_me": bool(run_lock and run_lock["holder_session"] == ses),
+        "acquired_at": run_lock["acquired_at"] if run_lock else None,
+    }
+    attempt = None
+    if last_attempt:
+        attempt = {
+            "status": last_attempt["status"],
+            "run_id": last_attempt["run_id"],
+            "lock_acquired_at": last_attempt["lock_acquired_at"],
+            "created_at": last_attempt["created_at"],
+        }
+    session_run_success = bool(
+        attempt
+        and attempt["status"] == "granted"
+        and attempt["run_id"] is not None
+        and granted_run is not None
+    )
     return {
         "period": dict(per),
         "gate_state": gate["state"] if gate else "open",
         "congestion_locked": bool(lock and lock["locked"]),
         "latest_snapshot": dict(snap) if snap else None,
         "formal_settlement_mwh": formal_sum,
+        "run_mutex": run_mutex,
+        "last_run_attempt": attempt,
+        "session_run_success": session_run_success,
     }

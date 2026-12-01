@@ -92,6 +92,9 @@ createApp({
     const periods = ref([]);
     const selectedPeriod = ref(0);
     const board = ref(null);
+    const runMutex = ref(null);
+    const lastRunAttempt = ref(null);
+    const sessionRunSuccess = ref(false);
     const clearingRuns = ref([]);
     const bids = ref([]);
     const ledger = ref([]);
@@ -229,7 +232,12 @@ createApp({
 
     async function loadPeriodBoard() {
       if (!selectedPeriod.value) return;
-      board.value = await api.dashboard(selectedPeriod.value);
+      const data = await api.dashboard(selectedPeriod.value);
+      board.value = data;
+      // 本会话真实持锁与跑次结果：成功态只认本会话正式跑次，不拿全局最新快照冒充。
+      runMutex.value = data.run_mutex || null;
+      lastRunAttempt.value = data.last_run_attempt || null;
+      sessionRunSuccess.value = !!data.session_run_success;
     }
     async function loadRuns() {
       clearingRuns.value = (await api.runs()).items;
@@ -276,6 +284,18 @@ createApp({
         await refreshAll();
       } catch (e) {
         flashErr(e);
+        // 争用败方：刷新看板以显示持锁争用态，而非残留成功假绿。
+        await loadPeriodBoard().catch(() => {});
+      }
+    }
+    async function doAcquireLock() {
+      try {
+        await api.acquireLock("出清跑次互斥", selectedPeriod.value);
+        flashOk("已抢占出清跑次互斥锁");
+        await loadPeriodBoard();
+      } catch (e) {
+        flashErr(e);
+        await loadPeriodBoard().catch(() => {});
       }
     }
     async function doTrialRun() {
@@ -389,6 +409,9 @@ createApp({
       selectedPeriod,
       board,
       boardKpis,
+      runMutex,
+      lastRunAttempt,
+      sessionRunSuccess,
       meritPolyline,
       clearingRuns,
       bids,
@@ -414,6 +437,7 @@ createApp({
       loadPeriodBoard,
       loadBids,
       doCloseGate,
+      doAcquireLock,
       doFormalRun,
       doTrialRun,
       doSealLatest,

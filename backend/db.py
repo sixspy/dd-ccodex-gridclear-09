@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,31 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
+
+
+@contextmanager
+def write_transaction():
+    """出清单写口：BEGIN IMMEDIATE 串行化持锁核验与正式落库。
+
+    以自动提交连接 + 显式事务，保证「持锁痕 + 正式跑次」同事务、可断言。
+    """
+    DATA.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        conn.close()
+        raise
+    else:
+        conn.execute("COMMIT")
+        conn.close()
 
 
 def sha_password(password: str) -> str:
@@ -127,6 +152,10 @@ CREATE TABLE IF NOT EXISTS clearing_runs(
   runner TEXT NOT NULL,
   created_at TEXT NOT NULL,
   payload_json TEXT NOT NULL,
+  lock_key TEXT,
+  lock_holder TEXT,
+  lock_holder_session TEXT,
+  lock_acquired_at TEXT,
   FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
 );
 
@@ -204,7 +233,24 @@ CREATE TABLE IF NOT EXISTS row_locks(
   lock_key TEXT PRIMARY KEY,
   holder TEXT NOT NULL,
   acquired_at TEXT NOT NULL,
-  ttl_seconds INTEGER NOT NULL DEFAULT 300
+  ttl_seconds INTEGER NOT NULL DEFAULT 300,
+  holder_session TEXT
+);
+
+CREATE TABLE IF NOT EXISTS clearing_run_lock_traces(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  period_id INTEGER,
+  lock_key TEXT NOT NULL,
+  status TEXT NOT NULL,
+  holder TEXT NOT NULL,
+  holder_session TEXT,
+  attempt_session TEXT NOT NULL,
+  lock_acquired_at TEXT,
+  run_id INTEGER,
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id),
+  FOREIGN KEY(run_id) REFERENCES clearing_runs(id)
 );
 """
 
@@ -385,9 +431,26 @@ def seed_gate_rows(conn: sqlite3.Connection) -> None:
         )
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def migrate_lock_columns(conn: sqlite3.Connection) -> None:
+    """旧库补列：出清跑次持锁戳与锁持有会话。"""
+    _ensure_column(conn, "clearing_runs", "lock_key", "TEXT")
+    _ensure_column(conn, "clearing_runs", "lock_holder", "TEXT")
+    _ensure_column(conn, "clearing_runs", "lock_holder_session", "TEXT")
+    _ensure_column(conn, "clearing_runs", "lock_acquired_at", "TEXT")
+    _ensure_column(conn, "row_locks", "holder_session", "TEXT")
+
+
 def init_db() -> None:
     with connect() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        migrate_lock_columns(conn)
         seed_users(conn)
         seed_market(conn)
         seed_participants_and_units(conn)

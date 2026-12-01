@@ -39,6 +39,16 @@ export function createApi(tokenRef) {
     dashboard: (periodId) => request(`/api/market/dashboard/${periodId}`),
     gates: () => request("/api/gates"),
     closeGate: (pid) => request(`/api/gates/${pid}/close`, { method: "POST" }),
+    acquireLock: (lockKey, periodId = null, ttlSeconds = 300) =>
+      request("/api/locks/acquire", {
+        method: "POST",
+        body: { lock_key: lockKey, ttl_seconds: ttlSeconds, period_id: periodId },
+      }),
+    releaseLock: (lockKey) =>
+      request("/api/locks/release", {
+        method: "POST",
+        body: { lock_key: lockKey, ttl_seconds: 300 },
+      }),
     runClearing: (payload) => request("/api/clearings/run", { method: "POST", body: payload }),
     snapshots: () => request("/api/snapshots"),
     sealSnapshot: (id) => request(`/api/snapshots/${id}/seal`, { method: "POST" }),

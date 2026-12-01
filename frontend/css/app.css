@@ -590,6 +590,51 @@ select {
   color: var(--text-muted);
 }
 
+/* 出清跑次互斥：本会话持锁 / 跑次状态（不与全局快照混同） */
+.run-mutex-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.5rem 0.85rem;
+  margin-bottom: 0.6rem;
+  border-radius: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+
+.run-mutex-strip.held {
+  border-color: var(--accent-dim);
+}
+
+.run-mutex-strip .mutex-key {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
+.run-attempt {
+  margin: 0 0 0.85rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.86rem;
+  border-left: 3px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.run-attempt.granted {
+  border-left-color: var(--accent);
+  color: var(--accent);
+}
+
+.run-attempt.contended {
+  border-left-color: var(--warn);
+  color: var(--warn);
+}
+
+.run-attempt.none {
+  color: var(--text-muted);
+}
+
 .compact td,
 .compact th {
   padding: 0.4rem 0.5rem;

@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from typing import Annotated
 
@@ -62,6 +63,19 @@ def require_user(authorization: str | None) -> str:
     return data["u"]
 
 
+def session_id_of(authorization: str | None) -> str:
+    """签票会话身份：同一账号的不同会话必须彼此可区分。"""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "未登录")
+    data = _parse(authorization[7:].strip())
+    return data.get("sid") or f"legacy:{data['u']}"
+
+
+def require_dispatcher_session(authorization: str | None) -> tuple[str, str]:
+    user = require_dispatcher(authorization)
+    return user, session_id_of(authorization)
+
+
 def require_trader_or_dispatcher(authorization: str | None) -> str:
     user = require_user(authorization)
     role = _role(user)
@@ -87,15 +101,24 @@ def login(body: LoginIn):
         ).fetchone()
     if not row or row["password_sha"] != sha_password(body.password):
         raise HTTPException(401, "账号或密码错误")
-    token = _sign({"u": row["username"], "r": row["role"], "exp": time.time() + 86400})
+    sid = "sess_" + secrets.token_urlsafe(12)
+    token = _sign(
+        {
+            "u": row["username"],
+            "r": row["role"],
+            "sid": sid,
+            "exp": time.time() + 86400,
+        }
+    )
     with connect() as conn:
-        write_audit(conn, row["username"], "登录", "session", {})
+        write_audit(conn, row["username"], "登录", "session", {"session_id": sid})
         conn.commit()
     return {
         "token": token,
         "username": row["username"],
         "role": row["role"],
         "display_name": row["display_name"],
+        "session_id": sid,
     }
 
 

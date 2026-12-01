@@ -24,6 +24,16 @@ def _first_open_period(c: TestClient) -> int:
     return periods[0]["id"]
 
 
+def _acquire_clearing_lock(c: TestClient, h: dict, period_id: int) -> None:
+    """出清跑次互斥：正式出清前须先持锁（甲写法）。"""
+    resp = c.post(
+        "/api/locks/acquire",
+        headers=h,
+        json={"lock_key": "出清跑次互斥", "ttl_seconds": 300, "period_id": period_id},
+    )
+    assert resp.status_code == 200, resp.text
+
+
 def test_health_and_seed():
     c = TestClient(app)
     h = c.get("/api/health").json()
@@ -38,6 +48,7 @@ def test_formal_settlement_without_sealed_snapshot_409():
     h = _auth(c)
     pid = _first_open_period(c)
     assert c.post(f"/api/gates/{pid}/close", headers=h).status_code == 200
+    _acquire_clearing_lock(c, h, pid)
     run = c.post(
         "/api/clearings/run",
         headers=h,
@@ -54,6 +65,7 @@ def test_formal_settlement_after_seal():
     h = _auth(c)
     pid = _first_open_period(c)
     c.post(f"/api/gates/{pid}/close", headers=h)
+    _acquire_clearing_lock(c, h, pid)
     run = c.post(
         "/api/clearings/run",
         headers=h,
@@ -130,6 +142,7 @@ def test_settlement_draft_and_promote():
     h = _auth(c)
     pid = _first_open_period(c)
     c.post(f"/api/gates/{pid}/close", headers=h)
+    _acquire_clearing_lock(c, h, pid)
     run = c.post(
         "/api/clearings/run",
         headers=h,
